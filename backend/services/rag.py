@@ -2,10 +2,16 @@
 import os
 from functools import lru_cache
 
-import faiss
-import numpy as np
 from dotenv import load_dotenv
-from sentence_transformers import SentenceTransformer
+
+try:
+    import faiss
+    import numpy as np
+    from sentence_transformers import SentenceTransformer
+except ImportError:
+    faiss = None
+    np = None
+    SentenceTransformer = None
 
 
 # Load environment variables from backend/.env
@@ -508,6 +514,9 @@ def get_embedding_model():
     No external embedding API key is needed.
     """
 
+    if SentenceTransformer is None:
+        raise RuntimeError("Local embedding dependencies are not installed.")
+
     print(f"Loading local embedding model: {EMBEDDING_MODEL}")
 
     model = SentenceTransformer(
@@ -573,9 +582,23 @@ def retrieve_context(query: str, top_k: int = 3) -> str:
     if not query or not query.strip():
         return "No coding context was provided."
 
-    model = get_embedding_model()
+    documents = [
+        f"{item['topic']}: {item['content']}"
+        for item in KNOWLEDGE_BASE
+    ]
 
-    index, documents = build_knowledge_index()
+    try:
+        model = get_embedding_model()
+        index, documents = build_knowledge_index()
+    except RuntimeError:
+        query_terms = set(query.lower().replace("?", " ").replace(".", " ").split())
+        ranked = []
+        for document in documents:
+            terms = set(document.lower().replace("?", " ").replace(".", " ").split())
+            ranked.append((len(query_terms & terms), document))
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        number_of_results = min(max(top_k, 1), len(ranked))
+        return "\n\n".join(document for _, document in ranked[:number_of_results])
 
     query_vector = model.encode(
         [query.strip()],

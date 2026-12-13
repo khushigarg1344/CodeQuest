@@ -5,7 +5,6 @@ from typing import Literal
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException
-from groq import Groq
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -116,6 +115,14 @@ def ai_tutor(
                 status_code=500,
                 detail="Groq API key is not configured."
             )
+
+        try:
+            from groq import Groq
+        except ImportError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Groq AI dependency is not installed.",
+            ) from exc
 
         client = Groq(api_key=api_key)
 
