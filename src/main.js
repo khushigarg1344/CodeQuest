@@ -240,13 +240,22 @@ function renderProblems(problems) {
   });
 }
 
-async function loadProblems() {
+async function loadProblems(attempt = 1) {
   const list = $("#problem-list");
   if (!list) return;
 
+  const docsLink = $(".api-card a");
+  if (docsLink) {
+    docsLink.href = `${API_BASE}/docs`;
+  }
+
+  const maxAttempts = 3;
+
   list.innerHTML = `
     <div class="empty-state">
-      Loading problems from your CodeQuest API…
+      ${attempt === 1
+        ? "Loading problems from your CodeQuest API…"
+        : `Waking up backend server (attempt ${attempt}/${maxAttempts})… This can take up to 50 seconds on free hosting.`}
     </div>
   `;
 
@@ -275,6 +284,15 @@ async function loadProblems() {
     }
 
   } catch (error) {
+    if (attempt < maxAttempts) {
+      if ($("#api-detail")) {
+        $("#api-detail").textContent =
+          "Backend is waking up. Retrying automatically…";
+      }
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      return loadProblems(attempt + 1);
+    }
+
     $("#api-status")?.classList.remove("connected");
 
     if ($("#api-status")) {
@@ -283,13 +301,13 @@ async function loadProblems() {
 
     if ($("#api-detail")) {
       $("#api-detail").textContent =
-        "Start the FastAPI backend to load database problems.";
+        `Could not reach ${API_BASE}. Wait a moment for the server to wake up, then refresh.`;
     }
 
     list.innerHTML = `
       <div class="empty-state">
-        <strong>Can't connect to FastAPI.</strong>
-        <br>Start the backend, then click Refresh problems.
+        <strong>Can't connect to CodeQuest API.</strong>
+        <br>If hosted on Render free tier, wait ~30–60s for it to wake up, then click Refresh problems.
         <br><small>${escapeHTML(error.message)}</small>
       </div>
     `;
@@ -1206,7 +1224,7 @@ async function loadLeaderboard() {
 
 $("#refresh-problems").addEventListener(
   "click",
-  loadProblems
+  () => loadProblems(1)
 );
 
 $("#search-input").addEventListener("input", (event) => {

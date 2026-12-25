@@ -1,5 +1,6 @@
 
-from datetime import date, timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -269,7 +270,7 @@ def mark_practiced(
     user.xp = (user.xp or 0) + xp_reward
     user.level = user.xp // 100 + 1
 
-    today = date.today()
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
 
     last_practice = (
         db.query(Submission)

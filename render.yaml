@@ -19,7 +19,19 @@ services:
       - key: ACCESS_TOKEN_EXPIRE_MINUTES
         value: "60"
       - key: FRONTEND_ORIGINS
-        value: http://127.0.0.1:5173,http://localhost:5173
+        value: https://code-quest-seven-theta.vercel.app,http://127.0.0.1:5173,http://localhost:5173
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: JUDGE0_API_URL
+        value: https://ce.judge0.com
+      - key: JUDGE0_API_KEY
+        sync: false
+      - key: RAPIDAPI_KEY
+        sync: false
+      - key: RAPIDAPI_HOST
+        value: judge0-ce.p.rapidapi.com
 
 databases:
   - name: codequest-db

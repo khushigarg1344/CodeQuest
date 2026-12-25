@@ -10,6 +10,9 @@ JUDGE0_URL = os.getenv(
     "JUDGE0_API_URL",
     "https://ce.judge0.com"
 ).rstrip("/")
+JUDGE0_API_KEY = os.getenv("JUDGE0_API_KEY", "").strip()
+RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY", "").strip()
+RAPIDAPI_HOST = os.getenv("RAPIDAPI_HOST", "judge0-ce.p.rapidapi.com").strip()
 
 # Judge0 language IDs
 LANGUAGE_IDS = {
@@ -17,6 +20,28 @@ LANGUAGE_IDS = {
     "java": 91,
     "cpp": 105
 }
+
+
+def _build_headers():
+    headers = {"Content-Type": "application/json"}
+    if RAPIDAPI_KEY:
+        headers["X-RapidAPI-Key"] = RAPIDAPI_KEY
+        headers["X-RapidAPI-Host"] = RAPIDAPI_HOST
+    elif JUDGE0_API_KEY:
+        headers["X-Auth-Token"] = JUDGE0_API_KEY
+    return headers
+
+
+def _request_with_retry(method, url, *, retries=3, backoff=1.5, **kwargs):
+    last_response = None
+    for attempt in range(retries):
+        response = requests.request(method, url, **kwargs)
+        if response.status_code in (502, 503, 504) and attempt < retries - 1:
+            last_response = response
+            time.sleep(backoff * (attempt + 1))
+            continue
+        return response
+    return last_response
 
 
 def execute_code(source_code: str, language: str, stdin: str = ""):
@@ -32,6 +57,7 @@ def execute_code(source_code: str, language: str, stdin: str = ""):
         )
 
     language_id = LANGUAGE_IDS[language]
+    headers = _build_headers()
 
     # Step 1: Submit code
     submission_url = f"{JUDGE0_URL}/submissions"
@@ -42,14 +68,21 @@ def execute_code(source_code: str, language: str, stdin: str = ""):
         "stdin": stdin
     }
 
-    response = requests.post(
+    response = _request_with_retry(
+        "POST",
         submission_url,
         params={"base64_encoded": "false", "wait": "false"},
         json=payload,
+        headers=headers,
         timeout=30
     )
 
-    response.raise_for_status()
+    if response.status_code >= 400:
+        raise RuntimeError(
+            f"Judge0 rejected the submission (HTTP {response.status_code}). "
+            "If using the public ce.judge0.com instance, it may be down or rate-limited; "
+            "configure JUDGE0_API_URL with RAPIDAPI_KEY or JUDGE0_API_KEY."
+        )
 
     token = response.json().get("token")
 
@@ -60,12 +93,14 @@ def execute_code(source_code: str, language: str, stdin: str = ""):
     result_url = f"{JUDGE0_URL}/submissions/{token}"
 
     for _ in range(30):
-        result_response = requests.get(
+        result_response = _request_with_retry(
+            "GET",
             result_url,
             params={
                 "base64_encoded": "false",
                 "fields": "stdout,stderr,compile_output,message,status"
             },
+            headers=headers,
             timeout=30
         )
 
