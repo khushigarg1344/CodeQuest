@@ -13,13 +13,29 @@ RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY", "").strip()
 RAPIDAPI_HOST = os.getenv("RAPIDAPI_HOST", "judge0-ce.p.rapidapi.com").strip()
 EXECUTION_PROVIDER = os.getenv("EXECUTION_PROVIDER", "auto").strip().lower()
 
+PAIZA_BASE_URL = os.getenv("PAIZA_API_URL", "https://api.paiza.io").rstrip("/")
+PAIZA_API_KEY = os.getenv("PAIZA_API_KEY", "guest").strip() or "guest"
+
 WANDBOX_BASE_URL = os.getenv("WANDBOX_API_URL", "https://wandbox.org").rstrip("/")
+
+DEFAULT_HEADERS = {
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+    "User-Agent": "CodeQuest-API/1.0",
+}
 
 # Judge0 language IDs
 LANGUAGE_IDS = {
     "python": 100,
     "java": 91,
-    "cpp": 105
+    "cpp": 105,
+}
+
+# Paiza.io language names
+PAIZA_LANGUAGES = {
+    "python": "python3",
+    "java": "java",
+    "cpp": "cpp",
 }
 
 # Wandbox compiler defaults (verified against https://wandbox.org/api/list.json)
@@ -33,7 +49,7 @@ _wandbox_fallback_cache = {}
 
 
 def _build_judge0_headers():
-    headers = {"Content-Type": "application/json"}
+    headers = dict(DEFAULT_HEADERS)
     if RAPIDAPI_KEY:
         headers["X-RapidAPI-Key"] = RAPIDAPI_KEY
         headers["X-RapidAPI-Host"] = RAPIDAPI_HOST
@@ -62,6 +78,101 @@ def _has_configured_judge0():
     )
 
 
+def _execute_with_paiza(source_code: str, language: str, stdin: str = ""):
+    paiza_lang = PAIZA_LANGUAGES[language]
+
+    if stdin and not stdin.endswith("\n"):
+        stdin = stdin + "\n"
+
+    create_response = _request_with_retry(
+        "POST",
+        f"{PAIZA_BASE_URL}/runners/create",
+        json={
+            "source_code": source_code,
+            "language": paiza_lang,
+            "input": stdin,
+            "api_key": PAIZA_API_KEY,
+        },
+        headers=DEFAULT_HEADERS,
+        timeout=20,
+    )
+
+    if create_response.status_code >= 400:
+        raise RuntimeError(
+            f"Paiza create failed (HTTP {create_response.status_code})."
+        )
+
+    runner_id = create_response.json().get("id")
+    if not runner_id:
+        raise RuntimeError("Paiza did not return a runner id.")
+
+    for _ in range(30):
+        time.sleep(1)
+        details_response = _request_with_retry(
+            "GET",
+            f"{PAIZA_BASE_URL}/runners/get_details",
+            params={"id": runner_id, "api_key": PAIZA_API_KEY},
+            headers=DEFAULT_HEADERS,
+            timeout=20,
+        )
+
+        if details_response.status_code >= 400:
+            raise RuntimeError(
+                f"Paiza status check failed (HTTP {details_response.status_code})."
+            )
+
+        data = details_response.json()
+        if data.get("status") != "completed":
+            continue
+
+        build_result = (data.get("build_result") or "").strip().lower()
+        run_result = (data.get("result") or "").strip().lower()
+        stdout = data.get("stdout") or ""
+        stderr = (data.get("stderr") or "").strip()
+        build_stderr = (data.get("build_stderr") or "").strip()
+
+        if build_result == "failure":
+            return {
+                "status": "Compilation Error",
+                "status_id": 6,
+                "output": stdout,
+                "error": build_stderr or stderr or "Compilation failed.",
+                "time": data.get("time"),
+                "memory": data.get("memory"),
+            }
+
+        if run_result == "timeout":
+            return {
+                "status": "Time Limit Exceeded",
+                "status_id": 5,
+                "output": stdout,
+                "error": stderr or "Time limit exceeded.",
+                "time": data.get("time"),
+                "memory": data.get("memory"),
+            }
+
+        if run_result == "success":
+            return {
+                "status": "Accepted",
+                "status_id": 3,
+                "output": stdout,
+                "error": "",
+                "time": data.get("time"),
+                "memory": data.get("memory"),
+            }
+
+        return {
+            "status": "Runtime Error",
+            "status_id": 11,
+            "output": stdout,
+            "error": stderr or build_stderr or f"Execution finished with status: {run_result or 'error'}.",
+            "time": data.get("time"),
+            "memory": data.get("memory"),
+        }
+
+    raise TimeoutError("Code execution timed out while waiting for Paiza.")
+
+
 def _execute_with_judge0(source_code: str, language: str, stdin: str = ""):
     language_id = LANGUAGE_IDS[language]
     headers = _build_judge0_headers()
@@ -70,7 +181,7 @@ def _execute_with_judge0(source_code: str, language: str, stdin: str = ""):
     payload = {
         "source_code": source_code,
         "language_id": language_id,
-        "stdin": stdin
+        "stdin": stdin,
     }
 
     response = _request_with_retry(
@@ -79,7 +190,7 @@ def _execute_with_judge0(source_code: str, language: str, stdin: str = ""):
         params={"base64_encoded": "false", "wait": "false"},
         json=payload,
         headers=headers,
-        timeout=20
+        timeout=20,
     )
 
     if response.status_code >= 400:
@@ -99,10 +210,10 @@ def _execute_with_judge0(source_code: str, language: str, stdin: str = ""):
             result_url,
             params={
                 "base64_encoded": "false",
-                "fields": "stdout,stderr,compile_output,message,status"
+                "fields": "stdout,stderr,compile_output,message,status",
             },
             headers=headers,
-            timeout=20
+            timeout=20,
         )
 
         result_response.raise_for_status()
@@ -122,7 +233,7 @@ def _execute_with_judge0(source_code: str, language: str, stdin: str = ""):
                     or result.get("message")
                 ),
                 "time": result.get("time"),
-                "memory": result.get("memory")
+                "memory": result.get("memory"),
             }
 
         time.sleep(1)
@@ -134,7 +245,11 @@ def _discover_wandbox_compiler(language: str):
     if language in _wandbox_fallback_cache:
         return _wandbox_fallback_cache[language]
 
-    response = requests.get(f"{WANDBOX_BASE_URL}/api/list.json", timeout=15)
+    response = requests.get(
+        f"{WANDBOX_BASE_URL}/api/list.json",
+        headers=DEFAULT_HEADERS,
+        timeout=15,
+    )
     response.raise_for_status()
     compilers = response.json()
 
@@ -198,7 +313,8 @@ def _execute_with_wandbox(source_code: str, language: str, stdin: str = ""):
         "POST",
         compile_url,
         json=payload,
-        timeout=45,
+        headers=DEFAULT_HEADERS,
+        timeout=35,
     )
 
     # If the pinned compiler name was upgraded on Wandbox, discover the current one once.
@@ -211,7 +327,8 @@ def _execute_with_wandbox(source_code: str, language: str, stdin: str = ""):
                 "POST",
                 compile_url,
                 json=payload,
-                timeout=45,
+                headers=DEFAULT_HEADERS,
+                timeout=35,
             )
 
     if response.status_code >= 400:
@@ -266,7 +383,7 @@ def _execute_with_wandbox(source_code: str, language: str, stdin: str = ""):
 
 def execute_code(source_code: str, language: str, stdin: str = ""):
     """
-    Execute user code using Judge0 or Wandbox (with automatic fallback).
+    Execute user code using Judge0, Paiza.io, or Wandbox (with automatic fallback).
     """
 
     language = language.lower().strip()
@@ -279,25 +396,28 @@ def execute_code(source_code: str, language: str, stdin: str = ""):
     if EXECUTION_PROVIDER == "judge0":
         return _execute_with_judge0(source_code, language, stdin)
 
+    if EXECUTION_PROVIDER == "paiza":
+        return _execute_with_paiza(source_code, language, stdin)
+
     if EXECUTION_PROVIDER == "wandbox":
         return _execute_with_wandbox(source_code, language, stdin)
 
     # Auto mode: prefer Judge0 only when explicitly configured with a key or custom URL;
-    # otherwise use Wandbox first since the public ce.judge0.com instance returns 502.
+    # otherwise try Paiza.io -> Wandbox -> Judge0 so Run Code works with zero setup.
     providers = (
-        [_execute_with_judge0, _execute_with_wandbox]
+        [("Judge0", _execute_with_judge0), ("Paiza", _execute_with_paiza), ("Wandbox", _execute_with_wandbox)]
         if _has_configured_judge0()
-        else [_execute_with_wandbox, _execute_with_judge0]
+        else [("Paiza", _execute_with_paiza), ("Wandbox", _execute_with_wandbox), ("Judge0", _execute_with_judge0)]
     )
 
-    last_error = None
-    for provider in providers:
+    errors = []
+    for name, provider in providers:
         try:
             return provider(source_code, language, stdin)
         except (requests.RequestException, TimeoutError, RuntimeError) as exc:
-            last_error = exc
+            errors.append(f"{name}: {exc}")
             continue
 
     raise RuntimeError(
-        f"Code execution service is currently unavailable. Last error: {last_error}"
+        "Code execution service is currently unavailable. " + " | ".join(errors)
     )
